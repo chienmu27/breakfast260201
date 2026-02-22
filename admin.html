@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>管理後台</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<style>
+.nav-btn{padding:6px 14px;border-radius:8px}
+.nav-btn.active{background:white;color:#dc2626;font-weight:bold}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:50}
+.modal{background:white;padding:20px;border-radius:12px;min-width:300px}
+</style>
+</head>
+<body class="bg-gray-100">
+
+<script>
+const GAS_API_URL="https://script.google.com/macros/s/AKfycbzVtalx1f353Px4xD4ZkPKSJunJyxSApHHFS9DGNdYDRjaFkvs8W00Ph4Rftv2V39mS/exec";
+let PASSWORD="";
+let tableButtonState = {};
+</script>
+
+<!-- 登入 -->
+<div id="login" class="fixed inset-0 bg-red-600 flex items-center justify-center">
+<div class="bg-white p-8 rounded-2xl w-80">
+<h2 class="text-xl font-bold text-center mb-4">管理登入</h2>
+<input id="pwd" type="password" class="w-full border p-2 mb-4 rounded" onkeypress="if(event.key==='Enter'){login();}">
+<button onclick="login()" class="w-full bg-red-600 text-white p-2 rounded">登入</button>
+<div id="msg" class="text-red-500 text-center mt-2"></div>
+</div>
+</div>
+
+<!-- 後台 -->
+<div id="admin" class="hidden">
+
+<header class="bg-red-600 text-white p-4 flex justify-between items-center">
+<h1>管理後台</h1>
+<div class="flex gap-2">
+<button id="btn-orders" onclick="switchTab('orders')" class="nav-btn active">訂單管理</button>
+<button id="btn-history" onclick="switchTab('history')" class="nav-btn">訂單總表</button>
+<button id="btn-menu" onclick="switchTab('menu')" class="nav-btn">菜單管理</button>
+</div>
+<button onclick="location.reload()" class="bg-black/20 hover:bg-black/40 px-3 py-1 rounded">登出</button>
+</header>
+
+<div class="p-6 space-y-6">
+
+<!-- 訂單管理 -->
+<section id="orders">
+<div class="flex justify-between items-center mb-4">
+<h2 class="text-lg font-bold"><i class="fas fa-clock mr-2"></i>即時訂單狀態</h2>
+<button onclick="loadPendingOrders()" class="bg-white text-red-600 px-3 py-1 rounded border">手動刷新</button>
+</div>
+<div id="tables-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+</section>
+
+<!-- 訂單總表 -->
+<section id="history" class="hidden">
+<div class="flex justify-between items-center mb-3">
+<h2 class="font-bold text-lg">所有訂單紀錄</h2>
+<button onclick="deleteAllOrders()" class="bg-red-500 text-white px-3 py-1 rounded"><i class="fas fa-trash-alt mr-1"></i>全部刪除</button>
+</div>
+<table class="w-full bg-white shadow rounded">
+<thead class="bg-gray-200">
+<tr>
+<th>日期時間</th>
+<th>桌號</th>
+<th>品項</th>
+<th>金額</th>
+<th>狀態</th>
+<th>操作</th>
+</tr>
+</thead>
+<tbody id="orderBody"></tbody>
+</table>
+</section>
+
+<!-- 菜單管理 -->
+<section id="menu" class="hidden">
+<button onclick="addMenu()" class="mb-3 bg-green-600 text-white px-3 py-1 rounded">新增</button>
+<table class="w-full bg-white shadow rounded">
+<thead class="bg-gray-200">
+<tr><th>分類</th><th>名稱</th><th>描述</th><th>價格</th><th>操作</th></tr>
+</thead>
+<tbody id="menuBody"></tbody>
+</table>
+</section>
+
+</div>
+</div>
+
+<!-- 編輯彈窗 -->
+<div id="editModal" class="modal-bg hidden">
+<div class="modal">
+<h3 class="text-lg font-bold mb-2">編輯菜單</h3>
+<table class="w-full mb-3">
+<tr><td>分類</td><td><input id="modalCategory" class="border p-1 w-full"></td></tr>
+<tr><td>名稱</td><td><input id="modalName" class="border p-1 w-full"></td></tr>
+<tr><td>描述</td><td><input id="modalDesc" class="border p-1 w-full"></td></tr>
+<tr><td>價格</td><td><input id="modalPrice" type="number" class="border p-1 w-full"></td></tr>
+</table>
+<div class="flex justify-end gap-2">
+<button onclick="confirmEdit()" class="bg-green-600 text-white px-3 py-1 rounded">確認</button>
+<button onclick="cancelEdit()" class="bg-gray-400 text-white px-3 py-1 rounded">取消</button>
+</div>
+</div>
+</div>
+
+<script>
+let editRow = null;
+
+// 通用 API
+async function api(payload){
+  if(PASSWORD) payload.password=PASSWORD;
+  const res = await fetch(GAS_API_URL,{
+    method:"POST",
+    headers:{"Content-Type":"text/plain"},
+    body:JSON.stringify(payload)
+  });
+  return await res.json();
+}
+
+// 登入
+async function login(){
+  PASSWORD=document.getElementById("pwd").value;
+  const res=await api({action:"adminLogin"});
+  if(res.ok){
+    document.getElementById("login").classList.add("hidden");
+    document.getElementById("admin").classList.remove("hidden");
+    loadPendingOrders();
+  } else {
+    document.getElementById("msg").innerText="密碼錯誤";
+  }
+}
+
+// 分頁切換
+function switchTab(tab){
+  ["orders","history","menu"].forEach(t=>{
+    document.getElementById(t).classList.add("hidden");
+    document.getElementById("btn-"+t).classList.remove("active");
+  });
+  document.getElementById(tab).classList.remove("hidden");
+  document.getElementById("btn-"+tab).classList.add("active");
+  if(tab==="history") loadOrders();
+  if(tab==="menu") loadMenu();
+  if(tab==="orders") loadPendingOrders();
+}
+
+// ==================== 訂單管理 ====================
+async function loadPendingOrders(){
+  const res = await api({action:"getOrderHistory"}); // 可改 getPendingOrdersMerged
+  const root = document.getElementById("tables-grid");
+  root.innerHTML="";
+  if(!res.ok || !res.data || res.data.length===0){
+    root.innerHTML='<div class="col-span-full text-center py-10 text-gray-400">尚無準備中的訂單</div>';
+    return;
+  }
+  const grouped = {};
+  res.data.forEach(r=>{
+    if(!grouped[r.table]) grouped[r.table]=[];
+    grouped[r.table].push(r);
+  });
+  Object.keys(grouped).forEach(table=>{
+    const items = grouped[table];
+    const status = items.every(i=>i.status==="completed")?"completed":"served";
+    tableButtonState[table] = status==="completed"?"completed":"served";
+    const isWait = status==="completed";
+    root.innerHTML+=`
+    <div class="bg-white rounded-2xl p-4 shadow border-2 ${isWait?'border-blue-400 bg-blue-50':'border-white'}">
+      <div class="flex justify-between items-center mb-2">
+        <h3 class="font-bold text-lg">桌號 ${table}</h3>
+        <button onclick="handleTableStatus('${table}')" class="px-4 py-1 rounded font-bold text-white ${isWait?'bg-blue-600':'bg-green-600'}">
+          ${isWait?'💰 結帳':'🚚 送餐'}
+        </button>
+      </div>
+      <div class="space-y-1 border-y py-2">
+        ${items.map(i=>`<div class="flex justify-between text-sm"><span>${i.name} x ${i.qty}</span><span>$${i.subtotal}</span></div>`).join('')}
+      </div>
+      <div class="text-right font-bold text-red-600">$${items.reduce((a,b)=>a+b.subtotal,0)}</div>
+    </div>`;
+  });
+}
+
+async function handleTableStatus(tableNo){
+  const next = tableButtonState[tableNo];
+  if(next==="completed" && !confirm("確定結帳？")) return;
+  await api({action:"markTableStatus",table:tableNo,status:next});
+  if(next==="completed") delete tableButtonState[tableNo];
+  else tableButtonState[tableNo]="completed";
+  loadPendingOrders();
+}
+
+// ==================== 訂單總表 ====================
+async function loadOrders(){
+  const res=await api({action:"getOrderHistory"});
+  if(!res.ok){alert("訂單讀取失敗");return;}
+  document.getElementById("orderBody").innerHTML=res.data.map(r=>`
+<tr>
+<td>${new Date(r.time).toLocaleString()}</td>
+<td>${r.table}</td>
+<td>${r.name} x ${r.qty}</td>
+<td>${r.subtotal}</td>
+<td>${r.status}</td>
+<td><button class="bg-red-500 text-white px-2 py-1 rounded" onclick="deleteOrder(${r.row})">刪除</button></td>
+</tr>`).join("");
+}
+
+// 刪除單筆
+async function deleteOrder(row){
+  if(!confirm("確定刪除此訂單?")) return;
+  await api({action:"deleteOrder",row});
+  loadOrders();
+}
+
+// 刪除全部訂單
+async function deleteAllOrders(){
+  if(!confirm("確定刪除所有訂單?")) return;
+  await api({action:"deleteAllOrders"});
+  loadOrders();
+}
+
+// ==================== 菜單 ====================
+async function loadMenu(){
+  const res=await api({action:"getMenu"});
+  if(!res.ok){alert("菜單讀取失敗");return;}
+  document.getElementById("menuBody").innerHTML=res.data.map(m=>`
+<tr>
+<td>${m.category}</td>
+<td>${m.name}</td>
+<td>${m.desc}</td>
+<td>${m.price}</td>
+<td>
+<button onclick="showEditModal(${m.row},'${m.category}','${m.name}','${m.desc}',${m.price})" class="bg-yellow-500 text-white px-2 py-1 rounded">編輯</button>
+<button onclick="deleteMenu(${m.row})" class="bg-red-500 text-white px-2 py-1 rounded">刪除</button>
+</td>
+</tr>`).join("");
+}
+
+function addMenu(){showEditModal(null,"","","",0);}
+function showEditModal(row,category,name,desc,price){
+  editRow=row;
+  document.getElementById("modalCategory").value=category;
+  document.getElementById("modalName").value=name;
+  document.getElementById("modalDesc").value=desc;
+  document.getElementById("modalPrice").value=price;
+  document.getElementById("editModal").classList.remove("hidden");
+}
+async function confirmEdit(){
+  const category=document.getElementById("modalCategory").value;
+  const name=document.getElementById("modalName").value;
+  const desc=document.getElementById("modalDesc").value;
+  const price=document.getElementById("modalPrice").value;
+  if(editRow){
+    await api({action:"editMenuItem",row:editRow,category,name,desc,price});
+  }else{
+    await api({action:"addMenuItem",category,name,desc,price});
+  }
+  cancelEdit();
+  loadMenu();
+}
+function cancelEdit(){document.getElementById("editModal").classList.add("hidden");}
+async function deleteMenu(row){
+  if(!confirm("確定刪除?"))return;
+  await api({action:"deleteMenuItem",row});
+  loadMenu();
+}
+
+// ENTER 支援
+document.addEventListener("keypress",function(e){
+  if(e.key==="Enter"){
+    const activeEl=document.activeElement;
+    if(activeEl.id==="pwd") login();
+    if(document.getElementById("editModal").classList.contains("hidden")==false) confirmEdit();
+  }
+});
+</script>
+</body>
+</html>
