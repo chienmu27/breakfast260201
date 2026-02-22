@@ -3,13 +3,15 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>阿胖早點｜管理後台</title>
+<title>阿胖早點｜早餐系統 Pro 版</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <style>
 .nav-btn{padding:6px 14px;border-radius:8px}
 .nav-btn.active{background:white;color:#dc2626;font-weight:bold}
 .modal-bg{position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:50}
 .modal{background:white;padding:20px;border-radius:12px;min-width:300px}
+.card-served{background:#eff6ff;border:2px solid #3b82f6;}
+.card-normal{background:white;border:2px solid #e5e7eb;}
 </style>
 </head>
 <body class="bg-gray-100">
@@ -18,6 +20,8 @@
 const GAS_API_URL="https://script.google.com/macros/s/AKfycbxMj2VJeMQ5ZGjCeuTmdhjmGYNlQgzFdaYmipENA-NVZKCfrXNU-HnV_IkrFfhrOUNL/exec";
 let PASSWORD="";
 let editRow=null;
+let refreshTimer=null;
+let processingTables={};
 </script>
 
 <!-- 登入 -->
@@ -33,7 +37,7 @@ let editRow=null;
 <div id="admin" class="hidden">
 
 <header class="bg-red-600 text-white p-4 flex justify-between">
-<h1>阿胖早點｜後台</h1>
+<h1>阿胖早點｜早餐系統 Pro 版</h1>
 <div>
 <button id="btn-orders" onclick="switchTab('orders')" class="nav-btn active">訂單管理</button>
 <button id="btn-history" onclick="switchTab('history')" class="nav-btn">訂單總表</button>
@@ -45,6 +49,10 @@ let editRow=null;
 
 <!-- 訂單管理 -->
 <section id="orders">
+<div class="flex justify-between mb-4">
+<h2 class="font-bold text-lg">即時訂單</h2>
+<button onclick="loadOrderCards()" class="bg-white border px-3 py-1 rounded">手動刷新</button>
+</div>
 <div id="orderCards" class="grid md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
 </section>
 
@@ -118,6 +126,7 @@ async function login(){
   if(res.ok){
     document.getElementById("login").classList.add("hidden");
     document.getElementById("admin").classList.remove("hidden");
+    startAutoRefresh();
     loadOrderCards();
   }else{
     document.getElementById("msg").innerText="密碼錯誤";
@@ -133,76 +142,99 @@ function switchTab(tab){
   document.getElementById(tab).classList.remove("hidden");
   document.getElementById("btn-"+tab).classList.add("active");
 
-  if(tab==="orders") loadOrderCards();
+  if(tab==="orders"){ startAutoRefresh(); loadOrderCards(); }
+  else{ stopAutoRefresh(); }
+
   if(tab==="history") loadOrders();
   if(tab==="menu") loadMenu();
 }
 
-// ================= 訂單管理 =================
+// 自動刷新
+function startAutoRefresh(){
+  stopAutoRefresh();
+  refreshTimer=setInterval(loadOrderCards,10000);
+}
+function stopAutoRefresh(){
+  if(refreshTimer) clearInterval(refreshTimer);
+}
+
+// 訂單管理
 async function loadOrderCards(){
   const res=await api({action:"getOrderHistory"});
-  if(!res.ok) return alert("訂單讀取失敗");
+  if(!res.ok) return;
 
   const grouped={};
 
   res.data.forEach(r=>{
-    if(r.status==="completed") return; // 已結帳不顯示
-
-    if(!grouped[r.table]) grouped[r.table]={
-      items:[],
-      status:r.status
-    };
-
+    if(r.status==="completed") return;
+    if(!grouped[r.table]) grouped[r.table]={items:[],status:r.status};
     grouped[r.table].items.push(r);
   });
 
+  const tables=Object.keys(grouped).sort((a,b)=>Number(a)-Number(b));
   const root=document.getElementById("orderCards");
   root.innerHTML="";
 
-  Object.keys(grouped).forEach(table=>{
-    const tableData=grouped[table];
-    const items=tableData.items;
-    const total=items.reduce((s,i)=>s+Number(i.subtotal),0);
-
-    const isServed = tableData.status==="served";
-    const btnText = isServed ? "💰 結帳" : "🚚 送餐";
-    const btnColor = isServed ? "bg-blue-600" : "bg-green-600";
+  tables.forEach(table=>{
+    const data=grouped[table];
+    const total=data.items.reduce((s,i)=>s+Number(i.subtotal),0);
+    const isServed=data.status==="served";
+    const btnText=isServed?"💰 結帳":"🚚 送餐";
+    const newStatus=isServed?"completed":"served";
+    const cardClass=isServed?"card-served":"card-normal";
 
     root.innerHTML+=`
-    <div class="bg-white p-4 rounded shadow">
+    <div class="${cardClass} p-4 rounded shadow">
       <div class="flex justify-between mb-2">
         <h3 class="font-bold text-lg">桌號 ${table}</h3>
-        <button onclick="handleStatus('${table}','${isServed ? "completed":"served"}')" 
-        class="${btnColor} text-white px-3 py-1 rounded">${btnText}</button>
+        <button id="btn-${table}" 
+        onclick="handleStatus('${table}','${newStatus}',${total})"
+        class="bg-${isServed?'blue':'green'}-600 text-white px-3 py-1 rounded">
+        ${btnText}
+        </button>
       </div>
-      ${items.map(i=>`
+      ${data.items.map(i=>`
         <div class="flex justify-between text-sm">
           <span>${i.name} x ${i.qty}</span>
           <span>$${i.subtotal}</span>
-        </div>
-      `).join("")}
+        </div>`).join("")}
       <div class="text-right font-bold text-red-600 mt-2">總計 $${total}</div>
     </div>`;
   });
 }
 
-// 送餐 / 結帳
-async function handleStatus(table,newStatus){
+// 狀態處理
+async function handleStatus(table,newStatus,total){
+
+  if(processingTables[table]) return;
+  processingTables[table]=true;
+
+  if(newStatus==="completed"){
+    if(!confirm(`確定結帳？\n桌號 ${table}\n金額 $${total}`)){
+      processingTables[table]=false;
+      return;
+    }
+  }
+
+  document.getElementById("btn-"+table).disabled=true;
+
   const res=await api({action:"getOrderHistory"});
-  const rows=res.data.filter(r=>r.table==table && r.status!==newStatus);
+  const rows=res.data.filter(r=>r.table==table && r.status!=="completed");
 
   for(const r of rows){
+    if(newStatus==="served" && r.status==="completed") continue;
     await api({action:"editOrderStatus",row:r.row,status:newStatus});
   }
 
+  processingTables[table]=false;
   loadOrderCards();
   loadOrders();
 }
 
-// ================= 訂單總表 =================
+// 訂單總表
 async function loadOrders(){
   const res=await api({action:"getOrderHistory"});
-  if(!res.ok){alert("訂單讀取失敗");return;}
+  if(!res.ok)return;
   document.getElementById("orderBody").innerHTML=res.data.map(r=>`
 <tr>
 <td>${new Date(r.time).toLocaleString()}</td>
@@ -222,10 +254,10 @@ async function deleteOrder(row){
   loadOrders();
 }
 
-// ================= 菜單管理 =================
+// 菜單管理（完全保留）
 async function loadMenu(){
   const res=await api({action:"getMenu"});
-  if(!res.ok){alert("菜單讀取失敗");return;}
+  if(!res.ok)return;
   document.getElementById("menuBody").innerHTML=res.data.map(m=>`
 <tr>
 <td>${m.category}</td>
@@ -240,32 +272,22 @@ async function loadMenu(){
 }
 
 function addMenu(){showEditModal(null,"","","",0);}
-
-function showEditModal(row,category,name,desc,price){
+function showEditModal(row,c,n,d,p){
   editRow=row;
-  modalCategory.value=category;
-  modalName.value=name;
-  modalDesc.value=desc;
-  modalPrice.value=price;
+  modalCategory.value=c;
+  modalName.value=n;
+  modalDesc.value=d;
+  modalPrice.value=p;
   editModal.classList.remove("hidden");
 }
-
 async function confirmEdit(){
-  const category=modalCategory.value;
-  const name=modalName.value;
-  const desc=modalDesc.value;
-  const price=modalPrice.value;
-  if(editRow){
-    await api({action:"editMenuItem",row:editRow,category,name,desc,price});
-  }else{
-    await api({action:"addMenuItem",category,name,desc,price});
-  }
-  cancelEdit();
-  loadMenu();
+  if(editRow)
+    await api({action:"editMenuItem",row:editRow,category:modalCategory.value,name:modalName.value,desc:modalDesc.value,price:modalPrice.value});
+  else
+    await api({action:"addMenuItem",category:modalCategory.value,name:modalName.value,desc:modalDesc.value,price:modalPrice.value});
+  cancelEdit(); loadMenu();
 }
-
 function cancelEdit(){editModal.classList.add("hidden");}
-
 async function deleteMenu(row){
   if(!confirm("確定刪除?"))return;
   await api({action:"deleteMenuItem",row});
