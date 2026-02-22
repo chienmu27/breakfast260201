@@ -3,9 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>管理後台</title>
+<title>阿胖早點｜管理後台</title>
 <script src="https://cdn.tailwindcss.com"></script>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <style>
 .nav-btn{padding:6px 14px;border-radius:8px}
 .nav-btn.active{background:white;color:#dc2626;font-weight:bold}
@@ -16,9 +15,9 @@
 <body class="bg-gray-100">
 
 <script>
-const GAS_API_URL="https://script.google.com/macros/s/AKfycbzVtalx1f353Px4xD4ZkPKSJunJyxSApHHFS9DGNdYDRjaFkvs8W00Ph4Rftv2V39mS/exec";
+const GAS_API_URL="https://script.google.com/macros/s/AKfycbxMj2VJeMQ5ZGjCeuTmdhjmGYNlQgzFdaYmipENA-NVZKCfrXNU-HnV_IkrFfhrOUNL/exec";
 let PASSWORD="";
-let tableButtonState = {};
+let editRow=null;
 </script>
 
 <!-- 登入 -->
@@ -31,43 +30,35 @@ let tableButtonState = {};
 </div>
 </div>
 
-<!-- 後台 -->
 <div id="admin" class="hidden">
 
-<header class="bg-red-600 text-white p-4 flex justify-between items-center">
-<h1>管理後台</h1>
-<div class="flex gap-2">
+<header class="bg-red-600 text-white p-4 flex justify-between">
+<h1>阿胖早點｜後台</h1>
+<div>
 <button id="btn-orders" onclick="switchTab('orders')" class="nav-btn active">訂單管理</button>
 <button id="btn-history" onclick="switchTab('history')" class="nav-btn">訂單總表</button>
 <button id="btn-menu" onclick="switchTab('menu')" class="nav-btn">菜單管理</button>
 </div>
-<button onclick="location.reload()" class="bg-black/20 hover:bg-black/40 px-3 py-1 rounded">登出</button>
 </header>
 
-<div class="p-6 space-y-6">
+<div class="p-6">
 
 <!-- 訂單管理 -->
 <section id="orders">
-<div class="flex justify-between items-center mb-4">
-<h2 class="text-lg font-bold"><i class="fas fa-clock mr-2"></i>即時訂單狀態</h2>
-<button onclick="loadPendingOrders()" class="bg-white text-red-600 px-3 py-1 rounded border">手動刷新</button>
-</div>
-<div id="tables-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+<div id="orderCards" class="grid md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
 </section>
 
 <!-- 訂單總表 -->
 <section id="history" class="hidden">
-<div class="flex justify-between items-center mb-3">
-<h2 class="font-bold text-lg">所有訂單紀錄</h2>
-<button onclick="deleteAllOrders()" class="bg-red-500 text-white px-3 py-1 rounded"><i class="fas fa-trash-alt mr-1"></i>全部刪除</button>
-</div>
 <table class="w-full bg-white shadow rounded">
 <thead class="bg-gray-200">
 <tr>
 <th>日期時間</th>
-<th>桌號</th>
 <th>品項</th>
-<th>金額</th>
+<th>單價</th>
+<th>數量</th>
+<th>小計</th>
+<th>桌號</th>
 <th>狀態</th>
 <th>操作</th>
 </tr>
@@ -108,12 +99,11 @@ let tableButtonState = {};
 </div>
 
 <script>
-let editRow = null;
 
-// 通用 API
+// API
 async function api(payload){
-  if(PASSWORD) payload.password=PASSWORD;
-  const res = await fetch(GAS_API_URL,{
+  payload.password=PASSWORD;
+  const res=await fetch(GAS_API_URL,{
     method:"POST",
     headers:{"Content-Type":"text/plain"},
     body:JSON.stringify(payload)
@@ -128,13 +118,13 @@ async function login(){
   if(res.ok){
     document.getElementById("login").classList.add("hidden");
     document.getElementById("admin").classList.remove("hidden");
-    loadPendingOrders();
-  } else {
+    loadOrderCards();
+  }else{
     document.getElementById("msg").innerText="密碼錯誤";
   }
 }
 
-// 分頁切換
+// 分頁
 function switchTab(tab){
   ["orders","history","menu"].forEach(t=>{
     document.getElementById(t).classList.add("hidden");
@@ -142,85 +132,97 @@ function switchTab(tab){
   });
   document.getElementById(tab).classList.remove("hidden");
   document.getElementById("btn-"+tab).classList.add("active");
+
+  if(tab==="orders") loadOrderCards();
   if(tab==="history") loadOrders();
   if(tab==="menu") loadMenu();
-  if(tab==="orders") loadPendingOrders();
 }
 
-// ==================== 訂單管理 ====================
-async function loadPendingOrders(){
-  const res = await api({action:"getOrderHistory"}); // 可改 getPendingOrdersMerged
-  const root = document.getElementById("tables-grid");
-  root.innerHTML="";
-  if(!res.ok || !res.data || res.data.length===0){
-    root.innerHTML='<div class="col-span-full text-center py-10 text-gray-400">尚無準備中的訂單</div>';
-    return;
-  }
-  const grouped = {};
+// ================= 訂單管理 =================
+async function loadOrderCards(){
+  const res=await api({action:"getOrderHistory"});
+  if(!res.ok) return alert("訂單讀取失敗");
+
+  const grouped={};
+
   res.data.forEach(r=>{
-    if(!grouped[r.table]) grouped[r.table]=[];
-    grouped[r.table].push(r);
+    if(r.status==="completed") return; // 已結帳不顯示
+
+    if(!grouped[r.table]) grouped[r.table]={
+      items:[],
+      status:r.status
+    };
+
+    grouped[r.table].items.push(r);
   });
+
+  const root=document.getElementById("orderCards");
+  root.innerHTML="";
+
   Object.keys(grouped).forEach(table=>{
-    const items = grouped[table];
-    const status = items.every(i=>i.status==="completed")?"completed":"served";
-    tableButtonState[table] = status==="completed"?"completed":"served";
-    const isWait = status==="completed";
+    const tableData=grouped[table];
+    const items=tableData.items;
+    const total=items.reduce((s,i)=>s+Number(i.subtotal),0);
+
+    const isServed = tableData.status==="served";
+    const btnText = isServed ? "💰 結帳" : "🚚 送餐";
+    const btnColor = isServed ? "bg-blue-600" : "bg-green-600";
+
     root.innerHTML+=`
-    <div class="bg-white rounded-2xl p-4 shadow border-2 ${isWait?'border-blue-400 bg-blue-50':'border-white'}">
-      <div class="flex justify-between items-center mb-2">
+    <div class="bg-white p-4 rounded shadow">
+      <div class="flex justify-between mb-2">
         <h3 class="font-bold text-lg">桌號 ${table}</h3>
-        <button onclick="handleTableStatus('${table}')" class="px-4 py-1 rounded font-bold text-white ${isWait?'bg-blue-600':'bg-green-600'}">
-          ${isWait?'💰 結帳':'🚚 送餐'}
-        </button>
+        <button onclick="handleStatus('${table}','${isServed ? "completed":"served"}')" 
+        class="${btnColor} text-white px-3 py-1 rounded">${btnText}</button>
       </div>
-      <div class="space-y-1 border-y py-2">
-        ${items.map(i=>`<div class="flex justify-between text-sm"><span>${i.name} x ${i.qty}</span><span>$${i.subtotal}</span></div>`).join('')}
-      </div>
-      <div class="text-right font-bold text-red-600">$${items.reduce((a,b)=>a+b.subtotal,0)}</div>
+      ${items.map(i=>`
+        <div class="flex justify-between text-sm">
+          <span>${i.name} x ${i.qty}</span>
+          <span>$${i.subtotal}</span>
+        </div>
+      `).join("")}
+      <div class="text-right font-bold text-red-600 mt-2">總計 $${total}</div>
     </div>`;
   });
 }
 
-async function handleTableStatus(tableNo){
-  const next = tableButtonState[tableNo];
-  if(next==="completed" && !confirm("確定結帳？")) return;
-  await api({action:"markTableStatus",table:tableNo,status:next});
-  if(next==="completed") delete tableButtonState[tableNo];
-  else tableButtonState[tableNo]="completed";
-  loadPendingOrders();
+// 送餐 / 結帳
+async function handleStatus(table,newStatus){
+  const res=await api({action:"getOrderHistory"});
+  const rows=res.data.filter(r=>r.table==table && r.status!==newStatus);
+
+  for(const r of rows){
+    await api({action:"editOrderStatus",row:r.row,status:newStatus});
+  }
+
+  loadOrderCards();
+  loadOrders();
 }
 
-// ==================== 訂單總表 ====================
+// ================= 訂單總表 =================
 async function loadOrders(){
   const res=await api({action:"getOrderHistory"});
   if(!res.ok){alert("訂單讀取失敗");return;}
   document.getElementById("orderBody").innerHTML=res.data.map(r=>`
 <tr>
 <td>${new Date(r.time).toLocaleString()}</td>
-<td>${r.table}</td>
-<td>${r.name} x ${r.qty}</td>
+<td>${r.name}</td>
+<td>${r.price}</td>
+<td>${r.qty}</td>
 <td>${r.subtotal}</td>
+<td>${r.table}</td>
 <td>${r.status}</td>
 <td><button class="bg-red-500 text-white px-2 py-1 rounded" onclick="deleteOrder(${r.row})">刪除</button></td>
 </tr>`).join("");
 }
 
-// 刪除單筆
 async function deleteOrder(row){
-  if(!confirm("確定刪除此訂單?")) return;
+  if(!confirm("確定刪除?")) return;
   await api({action:"deleteOrder",row});
   loadOrders();
 }
 
-// 刪除全部訂單
-async function deleteAllOrders(){
-  if(!confirm("確定刪除所有訂單?")) return;
-  await api({action:"deleteAllOrders"});
-  loadOrders();
-}
-
-// ==================== 菜單 ====================
+// ================= 菜單管理 =================
 async function loadMenu(){
   const res=await api({action:"getMenu"});
   if(!res.ok){alert("菜單讀取失敗");return;}
@@ -238,19 +240,21 @@ async function loadMenu(){
 }
 
 function addMenu(){showEditModal(null,"","","",0);}
+
 function showEditModal(row,category,name,desc,price){
   editRow=row;
-  document.getElementById("modalCategory").value=category;
-  document.getElementById("modalName").value=name;
-  document.getElementById("modalDesc").value=desc;
-  document.getElementById("modalPrice").value=price;
-  document.getElementById("editModal").classList.remove("hidden");
+  modalCategory.value=category;
+  modalName.value=name;
+  modalDesc.value=desc;
+  modalPrice.value=price;
+  editModal.classList.remove("hidden");
 }
+
 async function confirmEdit(){
-  const category=document.getElementById("modalCategory").value;
-  const name=document.getElementById("modalName").value;
-  const desc=document.getElementById("modalDesc").value;
-  const price=document.getElementById("modalPrice").value;
+  const category=modalCategory.value;
+  const name=modalName.value;
+  const desc=modalDesc.value;
+  const price=modalPrice.value;
   if(editRow){
     await api({action:"editMenuItem",row:editRow,category,name,desc,price});
   }else{
@@ -259,21 +263,15 @@ async function confirmEdit(){
   cancelEdit();
   loadMenu();
 }
-function cancelEdit(){document.getElementById("editModal").classList.add("hidden");}
+
+function cancelEdit(){editModal.classList.add("hidden");}
+
 async function deleteMenu(row){
   if(!confirm("確定刪除?"))return;
   await api({action:"deleteMenuItem",row});
   loadMenu();
 }
-
-// ENTER 支援
-document.addEventListener("keypress",function(e){
-  if(e.key==="Enter"){
-    const activeEl=document.activeElement;
-    if(activeEl.id==="pwd") login();
-    if(document.getElementById("editModal").classList.contains("hidden")==false) confirmEdit();
-  }
-});
 </script>
+
 </body>
 </html>
